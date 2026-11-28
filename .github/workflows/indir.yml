@@ -118,6 +118,53 @@ jobs:
               | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
+      - name: Devam gerekiyor mu
+        if: always()
+        run: |
+          mkdir -p devam
+          if [ -z "$DENEME" ] && grep -q "Süre doldu" durum/bot.log 2>/dev/null; then
+            echo "$KAYNAK" > "devam/$KAYNAK"
+            echo "$KAYNAK bitmedi; iş bitince kendiliğinden yeniden başlatılacak."
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: devam-${{ matrix.kaynak }}
+          path: devam/
+          if-no-files-found: ignore
+          retention-days: 1
+
       - name: Bot hata verdiyse işi kırmızı göster
         if: steps.bot.outcome == 'failure'
         run: exit 1
+
+  # Bitmeyen işler için bir sonraki çalışmayı hemen başlatır
+  # (GitHub'ın zamanlayıcısı yeni depolarda gecikebiliyor ya da hiç tetiklenmeyebiliyor).
+  devam:
+    needs: indir
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: devam-*
+          merge-multiple: true
+          path: devam
+
+      - name: Sonraki çalışmayı başlat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kaynaklar=$(ls devam 2>/dev/null | python3 -c 'import sys, json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          if [ "$kaynaklar" = "[]" ]; then
+            echo "Devam gereken iş yok."
+            exit 0
+          fi
+          echo "Yeniden başlatılıyor: $kaynaklar"
+          gh workflow run indir.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f kaynaklar="$kaynaklar" -f deneme=false
