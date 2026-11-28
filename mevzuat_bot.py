@@ -46,7 +46,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("Önce kurun:  pip install requests")
 
-__version__ = "2.0"
+__version__ = "2.1"
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -724,21 +724,52 @@ class MevzuatGovTr:
                 return
 
 
+# Liste türüne göre varsayılan sayısal tür kodu (kayıtta kod bulunamazsa)
+MBS_VARSAYILAN_KOD = {
+    "Kanun": "1", "CumhurbaskaniKararnameleri": "19",
+    "CumhurbaskanligiVeBakanlarKuruluYonetmelik": "21", "CumhurbaskaniKararlari": "20",
+    "CumhurbaskanligiGenelgeleri": "22", "KHK": "4", "Tuzuk": "2",
+    "KurumVeKurulusYonetmeligi": "7", "Teblig": "9",
+}
+
+
+def tur_kodu_bul(d: dict, tur: str) -> tuple[str, str]:
+    """Kaydın sayısal tür kodunu ve tertibini bulur. Önce kayıttaki herhangi bir alanda geçen
+    'MevzuatTur=NN' adresine, sonra sayısal 'tur' alanına, en son liste türüne bakar."""
+    metin = json.dumps(d, ensure_ascii=False, default=str)
+    m = re.search(r"MevzuatTur=(\d+)", metin, re.I)
+    t = re.search(r"MevzuatTertip=(\d+)", metin, re.I)
+    tertip = (t.group(1) if t else str(d.get("mevzuatTertip") or "5")).strip()
+    if m:
+        return m.group(1), tertip
+    ham = str(d.get("tur") or d.get("mevzuatTur") or "").strip()
+    if ham.isdigit():
+        return ham, tertip
+    return MBS_VARSAYILAN_KOD.get(tur, "1"), tertip
+
+
 def calistir_guncel(args, http, durum, ind: Indirici, cikti: Path):
     mbs = MevzuatGovTr(http, tarayici=args.tarayici)
     parca = Parca(cikti, "guncel")
     degisiklikler = []
     try:
+        if durum.ilerleme_al("goc_tur_kodu") != "tamam":
+            # 2.0'daki hata: Kanun dışı türler yanlışlıkla 1.x koduyla kaydedilmişti
+            n = durum.db.execute("DELETE FROM kayit WHERE kaynak='guncel' AND tur!='Kanun' "
+                                 "AND kod LIKE '1.%'").rowcount
+            durum.ilerleme_yaz("goc_tur_kodu", "tamam")
+            if n:
+                log.info("Yanlış tür kodlu %s kayıt temizlendi (yeniden indirilecek)", n)
         for tur in [t for t in MBS_TURLER if not args.tur or t in args.tur]:
             klasor = MBS_TURLER[tur]
+            ornek_yaz = True
             for d in mbs.listele(tur, limit=args.limit):
                 sure_kontrol()
                 no = str(d.get("mevzuatNo") or "").strip()
-                tur_kodu = str(d.get("tur") or "").strip()
-                tertip = str(d.get("mevzuatTertip") or "5").strip()
-                if not tur_kodu:
-                    k = kod_adresten(d.get("url") or "")
-                    tur_kodu = k.split(".")[0] if k else "1"
+                tur_kodu, tertip = tur_kodu_bul(d, tur)
+                if ornek_yaz:
+                    log.info("Örnek kayıt (%s): %s", tur, json.dumps(d, ensure_ascii=False, default=str)[:600])
+                    ornek_yaz = False
                 kod = f"{tur_kodu}.{tertip}.{no}"
                 ad = (d.get("mevAdi") or "").strip()
                 rel = Path("guncel") / klasor / f"{guvenli(no)}_{slug(ad)}"
