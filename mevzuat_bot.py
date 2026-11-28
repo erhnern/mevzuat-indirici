@@ -797,7 +797,8 @@ class Bedesten:
             raise RuntimeError(f"bedesten {uc}: {meta.get('FMTE')}")
         return j.get("data") or {}
 
-    def listele(self, tur: str, limit: int | None = None, sayfa_boyu: int = 100):
+    def listele(self, tur: str, limit: int | None = None, sayfa_boyu: int = 20):
+        # bedesten sayfa başına en fazla 20 kayıt kabul ediyor
         sayfa, verilen = 1, 0
         while True:
             d = self._post("searchDocuments", {
@@ -1203,7 +1204,7 @@ def main(argv=None) -> int:
         handlers=[logging.StreamHandler(), logging.FileHandler(durum_klasoru / "bot.log", encoding="utf-8")])
     SON_AN = time.monotonic() + args.sure * 60 if args.sure is not None else None
     log.info("mevzuat_bot %s -> %s | kaynaklar: %s | süre: %s dk",
-             __version__, cikti, args.kaynak, args.sure or "sınırsız" if args.sure is None else 0)
+             __version__, cikti, args.kaynak, args.sure or "sınırsız" if args.sure is None else args.sure)
 
     http = Http(gecikme=args.gecikme)
     adimlar = {"guncel": calistir_guncel, "adalet": calistir_adalet, "arsiv": calistir_arsiv}
