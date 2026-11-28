@@ -1,0 +1,7 @@
+cikti/
+durum/
+toplu/
+mevzuat_arsivi/
+__pycache__/
+*.sqlite
+*.log
