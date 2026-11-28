@@ -376,6 +376,9 @@ def maddelere_ayir(satirlar: list[str]) -> dict:
 # --------------------------------------------------------------------------------------
 
 class Http:
+    """Nazik istemci: site 429 (çok fazla istek) dönerse o siteye özel bekleme süresini
+    kendiliğinden artırır, istekler başarılı gittikçe yavaşça azaltır."""
+
     def __init__(self, gecikme: float = 1.0, zaman_asimi: int = 90):
         self.s = requests.Session()
         self.s.headers["User-Agent"] = UA
@@ -383,15 +386,36 @@ class Http:
         self.gecikme = gecikme
         self.zaman_asimi = zaman_asimi
         self._son: dict[str, float] = {}
+        self.ek: dict[str, float] = {}       # siteye özel öğrenilmiş bekleme
+        self._basari: dict[str, int] = {}
 
     def _bekle(self, host: str, gecikme: float) -> None:
+        gecikme = max(gecikme, self.ek.get(host, 0))
         gecen = time.monotonic() - self._son.get(host, 0)
         if gecen < gecikme:
             time.sleep(gecikme - gecen)
         self._son[host] = time.monotonic()
 
+    def _yavasla(self, host: str, gecikme: float) -> None:
+        eski = max(gecikme, self.ek.get(host, 0))
+        yeni = min(60.0, max(2.0, eski * 1.5))
+        if yeni > self.ek.get(host, 0):
+            self.ek[host] = yeni
+            log.warning("%s yavaşlatıyor: istekler arası %.1f sn", host, yeni)
+        self._basari[host] = 0
+
+    def _basarili(self, host: str, gecikme: float) -> None:
+        if host not in self.ek:
+            return
+        self._basari[host] = self._basari.get(host, 0) + 1
+        if self._basari[host] >= 50:   # 50 başarılı istekten sonra %10 hızlan
+            self._basari[host] = 0
+            self.ek[host] *= 0.9
+            if self.ek[host] <= gecikme:
+                del self.ek[host]
+
     def istek(self, yontem: str, url: str, *, gecikme: float | None = None,
-              deneme: int = 6, **kw) -> requests.Response:
+              deneme: int = 8, **kw) -> requests.Response:
         host = urlparse(url).netloc
         gecikme = self.gecikme if gecikme is None else gecikme
         son_hata = None
@@ -402,11 +426,14 @@ class Http:
                 r = self.s.request(yontem, url, timeout=self.zaman_asimi, **kw)
                 if r.status_code in (429, 500, 502, 503, 504, 520, 522, 524):
                     son_hata = f"HTTP {r.status_code}"
+                    if r.status_code == 429:
+                        self._yavasla(host, gecikme)
                     ra = r.headers.get("Retry-After", "")
-                    bekle = int(ra) if ra.isdigit() else min(300, 10 * 2 ** i)
+                    bekle = max(int(ra) if ra.isdigit() else 0, min(300, 10 * 2 ** i))
                     log.warning("%s -> %s, %ss bekleniyor", url[:120], son_hata, bekle)
                     time.sleep(bekle)
                     continue
+                self._basarili(host, gecikme)
                 return r
             except requests.RequestException as e:
                 son_hata = e
@@ -781,14 +808,16 @@ def calistir_guncel(args, http, durum, ind: Indirici, cikti: Path):
 # --------------------------------------------------------------------------------------
 
 class Bedesten:
-    def __init__(self, http: Http):
+    def __init__(self, http: Http, gecikme: float = 3.0):
         self.http = http
+        self.gecikme = gecikme
 
     def _post(self, uc: str, data: dict) -> dict:
         govde = {"data": data, "applicationName": "UyapMevzuat"}
         if uc == "searchDocuments":
             govde["paging"] = True
-        r = self.http.istek("POST", f"{BEDESTEN}/{uc}", headers=BEDESTEN_HEADERS, json=govde)
+        r = self.http.istek("POST", f"{BEDESTEN}/{uc}", headers=BEDESTEN_HEADERS, json=govde,
+                            gecikme=self.gecikme)
         if r.status_code != 200:
             raise RuntimeError(f"bedesten {uc} HTTP {r.status_code}: {r.text[:200]}")
         j = r.json()
@@ -830,7 +859,7 @@ def _duz(x):
 
 
 def calistir_adalet(args, http, durum, ind: Indirici, cikti: Path):
-    b = Bedesten(http)
+    b = Bedesten(http, gecikme=args.adalet_gecikme)
     parca = Parca(cikti, "adalet")
     try:
         for tur in [t for t in ADALET_TURLER if not args.adalet_tur or t in args.adalet_tur]:
@@ -1165,6 +1194,8 @@ def arguman_al(argv=None):
     p.add_argument("--kod", help="Arşiv: belirli mevzuat kodları, örn. 1.5.5237,1.3.765")
     p.add_argument("--arsiv-tip", default="doc,pdf,html,html_eski", help="Arşivden indirilecek biçimler")
     p.add_argument("--gecikme", type=float, default=1.0, help="Resmi sitelerde istekler arası saniye")
+    p.add_argument("--adalet-gecikme", type=float, default=3.0,
+                   help="mevzuat.adalet.gov.tr istekler arası saniye (site 429 veriyorsa artar)")
     p.add_argument("--arsiv-gecikme", type=float, default=2.5, help="archive.org istekler arası saniye")
     p.add_argument("--sure", type=float, help="En fazla N dakika çalış, sonra düzgünce dur")
     p.add_argument("--bulut", action="store_true",
