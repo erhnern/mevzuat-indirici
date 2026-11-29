@@ -694,22 +694,42 @@ class MevzuatGovTr:
         })
         if r.status_code != 200:
             raise RuntimeError(f"Liste HTTP {r.status_code}: {r.text[:200]}")
-        return r.json()
+        try:
+            return r.json()
+        except ValueError:   # requests.JSONDecodeError de ValueError alt sınıfıdır
+            raise RuntimeError(
+                f"Liste JSON değil (HTTP {r.status_code}, {len(r.text)} bayt): {r.text[:200]!r}")
 
     def listele(self, tur: str, limit: int | None = None, sayfa_boyu: int = 100):
         if not self._oturum_acik:
             self.oturum(self.tarayici)
         baslangic, verilen = 0, 0
         while True:
-            try:
-                j = self._sayfa(tur, baslangic, sayfa_boyu)
-            except (RuntimeError, ValueError) as e:
-                if self.tarayici:
-                    raise
-                log.warning("Liste alınamadı (%s); tarayıcı oturumu deneniyor", e)
-                self.tarayici = True
-                self.oturum(True)
-                j = self._sayfa(tur, baslangic, sayfa_boyu)
+            j = None
+            son_hata = None
+            for deneme in range(6):
+                try:
+                    j = self._sayfa(tur, baslangic, sayfa_boyu)
+                    break
+                except (RuntimeError, ValueError, requests.RequestException) as e:
+                    son_hata = e
+                    bekle = min(300, 15 * (2 ** deneme))
+                    log.warning("Liste alınamadı (%s) [deneme %d/6]; %d sn beklenip oturum yenilenecek",
+                                e, deneme + 1, bekle)
+                    time.sleep(bekle)
+                    sure_kontrol()
+                    try:
+                        self.http.s.cookies.clear()
+                        # 3. denemeden sonra tarayıcı oturumuna geç
+                        if deneme >= 2 and not self.tarayici:
+                            self.tarayici = True
+                        self.oturum(self.tarayici)
+                    except Exception as e2:
+                        log.warning("Oturum yenilenemedi: %s", e2)
+            if j is None:
+                log.error("%s listesi %d. kayıttan sonra alınamadı, bu tür atlanıyor: %s",
+                          tur, baslangic, son_hata)
+                return
             veri = j.get("data") or []
             toplam = int(j.get("recordsTotal") or j.get("recordsFiltered") or 0)
             if baslangic == 0:
